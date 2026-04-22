@@ -1,0 +1,169 @@
+networks:
+  planner_net:
+    driver: bridge
+
+services:
+  rabbitmq:
+    platform: linux/amd64
+    image: rabbitmq:3-management-alpine
+    ports:
+      - "127.0.0.1:5672:5672"
+      - "127.0.0.1:15672:15672"
+    healthcheck:
+      test: ["CMD-SHELL", "rabbitmq-diagnostics -q ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    networks:
+      - planner_net
+
+  redis:
+    platform: linux/amd64
+    image: redis:7-alpine
+    ports:
+      - "127.0.0.1:6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    networks:
+      - planner_net
+
+  mongo:
+    platform: linux/amd64
+    image: mongo:7
+    ports:
+      # 27018 на хосте: чтобы реже конфликтовать с локальной MongoDB.
+      - "127.0.0.1:27018:27017"
+    volumes:
+      - planner_mongo_data:/data/db
+      # Выполняются только при первом создании тома (пустой data directory).
+      - ./validation.js:/docker-entrypoint-initdb.d/01-validation.js:ro
+      - ./data.js:/docker-entrypoint-initdb.d/02-data.js:ro
+    healthcheck:
+      test: ["CMD-SHELL", "test \"$(mongosh --quiet --eval \"db.adminCommand('ping').ok\")\" = \"1\""]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    networks:
+      - planner_net
+
+  auth_service:
+    platform: linux/amd64
+    build:
+      context: .
+      dockerfile: ./backend/auth_service/Dockerfile
+    env_file:
+      - ./backend/auth_service/.env_example
+    ports:
+      - "127.0.0.1:8001:8000"
+    command: uvicorn main:app --host 0.0.0.0 --port 8000
+    networks:
+      - planner_net
+
+  user_service:
+    platform: linux/amd64
+    build:
+      context: .
+      dockerfile: ./backend/user_service/Dockerfile
+    env_file:
+      - ./backend/user_service/.env_example
+    ports:
+      - "127.0.0.1:8002:8000"
+    command: uvicorn main:app --host 0.0.0.0 --port 8000
+    networks:
+      - planner_net
+
+  goal_service:
+    platform: linux/amd64
+    build:
+      context: .
+      dockerfile: ./backend/goal_service/Dockerfile
+    env_file:
+      - ./backend/goal_service/.env_example
+    ports:
+      - "127.0.0.1:8003:8000"
+    command: uvicorn main:app --host 0.0.0.0 --port 8000
+    networks:
+      - planner_net
+
+  task_service:
+    platform: linux/amd64
+    build:
+      context: .
+      dockerfile: ./backend/task_service/Dockerfile
+    env_file:
+      - ./backend/task_service/.env_example
+    ports:
+      - "127.0.0.1:8004:8000"
+    command: uvicorn main:app --host 0.0.0.0 --port 8000
+    networks:
+      - planner_net
+
+  notification_service:
+    platform: linux/amd64
+    build:
+      context: .
+      dockerfile: ./backend/notification_service/Dockerfile
+    env_file:
+      - ./backend/notification_service/.env_example
+    ports:
+      - "127.0.0.1:8005:8000"
+    command: uvicorn main:app --host 0.0.0.0 --port 8000
+    networks:
+      - planner_net
+
+  calendar_service:
+    platform: linux/amd64
+    build:
+      context: .
+      dockerfile: ./backend/calendar_service/Dockerfile
+    env_file:
+      - ./backend/calendar_service/.env_example
+    ports:
+      - "127.0.0.1:8006:8000"
+    command: uvicorn main:app --host 0.0.0.0 --port 8000
+    networks:
+      - planner_net
+
+  proxy_service:
+    platform: linux/amd64
+    build:
+      context: .
+      dockerfile: ./backend/proxy_service/Dockerfile
+    env_file:
+      - ./backend/proxy_service/.env_example
+    ports:
+      - "127.0.0.1:8000:8000"
+    command: uvicorn main:app --host 0.0.0.0 --port 8000
+    networks:
+      - planner_net
+
+  test_runner:
+    profiles: ["test"]
+    platform: linux/amd64
+    image: python:3.12-slim
+    working_dir: /workspace
+    volumes:
+      - .:/workspace
+    depends_on:
+      mongo:
+        condition: service_healthy
+    environment:
+      TEST_MONGODB_URI: mongodb://mongo:27017
+      MONGODB_URI: mongodb://mongo:27017
+      MONGODB_DB: planner
+      SECRET_JWT_KEY: lab2-super-secret-key-for-jwt-signing-2026
+      JWT_ALGO: HS256
+    command:
+      - /bin/sh
+      - -c
+      - |
+        pip install --no-cache-dir --no-index --find-links /workspace/wheelhouse_linux -r /workspace/wheelhouse_requirements.txt || pip install --no-cache-dir -r /workspace/wheelhouse_requirements.txt &&
+        python -m pytest /workspace/backend -q
+    networks:
+      - planner_net
+
+volumes:
+  planner_mongo_data:
